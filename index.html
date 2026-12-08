@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Audio Hub & Analyzer</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <h1>🎛️ AI Audio Hub & Analyzer</h1>
+    
+    <div class="container">
+        <!-- Левая панель: Разделение голоса -->
+        <div class="card">
+            <h2>AI Stem Separator</h2>
+            <p style="font-size: 0.85rem; color: #94a3b8;">Separate vocals and instrumental (Demucs AI)</p>
+            <div class="format-picker">
+                <label for="sepFormat">Export format</label>
+                <select id="sepFormat">
+                    <option value="wav">WAV (lossless)</option>
+                    <option value="mp3">MP3 (320 kbps)</option>
+                </select>
+            </div>
+            <div class="format-picker">
+                <label for="sepModel">Separation mode</label>
+                <select id="sepModel">
+                    <option value="htdemucs">Fast (Demucs)</option>
+                    <option value="bs_roformer">Quality (BS-RoFormer)</option>
+                    <option value="htdemucs_ft">Demucs FT (alternative)</option>
+                </select>
+            </div>
+            <div class="drop-zone" id="sepDrop">Drop track here to split</div>
+            <input type="file" id="sepInput" hidden accept="audio/*,video/*">
+            <div id="sepStatus" style="color: #38bdf8; font-weight: bold; margin-top: 0.5rem;"></div>
+            <div id="sepProgress" class="progress-panel" hidden aria-live="polite">
+                <div class="progress-heading">
+                    <span id="sepProgressLabel">Preparing separation</span>
+                    <span id="sepProgressPercent">0%</span>
+                </div>
+                <progress id="sepProgressBar" max="100" value="0">0%</progress>
+                <div id="sepProgressDetails" class="progress-details"></div>
+            </div>
+            <div id="sepLinks" class="results"></div>
+        </div>
+
+        <!-- Правая панель: Анализ BPM и тональности -->
+        <div class="card">
+            <h2>Beat & Key Analyzer</h2>
+            <p style="font-size: 0.85rem; color: #94a3b8;">Detect BPM and Key (DSP / Librosa)</p>
+            <div class="drop-zone" id="anaDrop">Drop track here for BPM/Key</div>
+            <input type="file" id="anaInput" hidden accept="audio/*,video/*">
+            <div id="anaResults" class="results">
+                <div class="stat-row">
+                    <div class="stat-box">
+                        <div>BPM</div>
+                        <div class="stat-value" id="bpmVal">--</div>
+                    </div>
+                    <div class="stat-box">
+                        <div>KEY</div>
+                        <div class="stat-value" id="keyVal">--</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Нижняя панель: Загрузчик с YouTube -->
+    <div class="full-width-card">
+        <h2>YouTube Downloader & Converter</h2>
+        <p style="font-size: 0.85rem; color: #94a3b8;">Paste a YouTube link and convert it to MP3 or MP4</p>
+        <div class="input-row">
+            <input type="text" id="ytUrl" placeholder="https://www.youtube.com/watch?v=...">
+            <select id="ytFormat">
+                <option value="mp3">Audio (MP3)</option>
+                <option value="mp4">Video (MP4)</option>
+            </select>
+            <button id="ytDownloadButton" onclick="handleYouTubeDownload()">Download</button>
+        </div>
+        <div id="ytStatus" style="color: #38bdf8; font-weight: bold; margin-top: 1rem;"></div>
+        <div id="ytProgress" class="progress-panel" hidden aria-live="polite">
+            <div class="progress-heading">
+                <span id="ytProgressLabel">Preparing download</span>
+                <span id="ytProgressPercent">0%</span>
+            </div>
+            <progress id="ytProgressBar" max="100" value="0">0%</progress>
+            <div id="ytProgressDetails" class="progress-details"></div>
+        </div>
+        <div id="ytLinks" class="results"></div>
+    </div>
+
+    <script>
+        // Левая панель: разделение голоса
+        const sepDrop = document.getElementById('sepDrop'), sepInput = document.getElementById('sepInput');
+        sepDrop.onclick = () => sepInput.click();
+        sepInput.onchange = (e) => handleSeparation(e.target.files[0]);
+        sepDrop.ondragover = (e) => e.preventDefault();
+        sepDrop.ondrop = (e) => { e.preventDefault(); handleSeparation(e.dataTransfer.files[0]); };
+
+        function createTrackResult(title, url, downloadName) {
+            const track = document.createElement('div');
+            track.className = 'track-result';
+
+            const heading = document.createElement('h3');
+            heading.textContent = title;
+
+            const player = document.createElement('audio');
+            player.controls = true;
+            player.preload = 'metadata';
+            player.src = new URL(url, window.location.href).href;
+
+            const download = document.createElement('a');
+            download.href = player.src;
+            download.download = downloadName;
+            download.textContent = `Download ${title}`;
+
+            track.append(heading, player, download);
+            return track;
+        }
+
+        async function handleSeparation(file) {
+            if(!file) return;
+            const status = document.getElementById('sepStatus');
+            const links = document.getElementById('sepLinks');
+            const progressPanel = document.getElementById('sepProgress');
+            const progressBar = document.getElementById('sepProgressBar');
+            const progressLabel = document.getElementById('sepProgressLabel');
+            const progressPercent = document.getElementById('sepProgressPercent');
+            const progressDetails = document.getElementById('sepProgressDetails');
+            const outputFormat = document.getElementById('sepFormat').value;
+            const model = document.getElementById('sepModel').value;
+
+            links.style.display = 'none';
+            links.replaceChildren();
+            status.innerText = `Separating with ${model === 'bs_roformer' ? 'BS-RoFormer quality' : model === 'htdemucs_ft' ? 'Demucs FT' : 'fast Demucs'} model...`;
+            progressPanel.hidden = false;
+            progressBar.value = 0;
+            progressBar.textContent = '0%';
+            progressPercent.innerText = '0%';
+            progressLabel.innerText = 'Uploading file';
+            progressDetails.innerText = '';
+
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('output_format', outputFormat);
+            fd.append('model', model);
+
+            try {
+                const res = await fetch('/api/separate', { method: 'POST', body: fd });
+                const task = await res.json();
+                if (!res.ok) throw new Error(task.detail || 'Could not start separation');
+
+                let result;
+                do {
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                    const progressRes = await fetch(`/api/separate/progress/${task.task_id}`);
+                    const progress = await progressRes.json();
+                    if (!progressRes.ok) throw new Error(progress.detail || 'Could not get separation progress');
+
+                    const percent = Math.round(progress.progress || 0);
+                    if (progress.status === 'separating' && percent === 0) {
+                        progressBar.removeAttribute('value');
+                        progressPercent.innerText = '…';
+                    } else {
+                        progressBar.value = percent;
+                        progressBar.textContent = `${percent}%`;
+                        progressPercent.innerText = `${percent}%`;
+                    }
+                    progressLabel.innerText = progress.stage || 'Separating stems';
+                    if (progress.eta != null && progress.status === 'separating' && percent > 0) {
+                        const minutes = Math.floor(progress.eta / 60);
+                        const seconds = progress.eta % 60;
+                        progressDetails.innerText = `About ${minutes ? `${minutes}m ` : ''}${seconds}s remaining`;
+                    } else if (progress.status === 'separating' && percent === 0) {
+                        progressDetails.innerText = 'Loading the AI model. First run can take longer.';
+                    } else if (progress.status === 'converting') {
+                        progressDetails.innerText = 'Finishing MP3 export...';
+                    } else {
+                        progressDetails.innerText = '';
+                    }
+                    result = progress;
+                } while (!['complete', 'error'].includes(result.status));
+
+                if (result.status === 'error') throw new Error(result.error || 'Audio separation failed');
+                status.innerText = 'Done!';
+                progressLabel.innerText = 'Separation complete';
+                progressDetails.innerText = '';
+                links.style.display = 'block';
+                links.replaceChildren(
+                    createTrackResult('Vocals (Acapella)', result.vocals_url, `vocals.${outputFormat}`),
+                    createTrackResult('Instrumental (Beat)', result.instrumental_url, `instrumental.${outputFormat}`)
+                );
+            } catch(err) {
+                status.innerText = `Separation failed: ${err.message}`;
+                progressLabel.innerText = 'Separation failed';
+                progressDetails.innerText = '';
+            }
+        }
+
+        // Правая панель: анализ BPM и тональности
+        const anaDrop = document.getElementById('anaDrop'), anaInput = document.getElementById('anaInput');
+        anaDrop.onclick = () => anaInput.click();
+        anaInput.onchange = (e) => handleAnalysis(e.target.files[0]);
+        anaDrop.ondragover = (e) => e.preventDefault();
+        anaDrop.ondrop = (e) => { e.preventDefault(); handleAnalysis(e.dataTransfer.files[0]); };
+
+        async function handleAnalysis(file) {
+            if(!file) return;
+            anaDrop.innerText = "Analyzing...";
+            const fd = new FormData(); fd.append('file', file);
+            try {
+                const res = await fetch('/api/analyze', { method: 'POST', body: fd });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || 'Audio analysis failed');
+
+                document.getElementById('bpmVal').innerText = data.bpm;
+                document.getElementById('keyVal').innerText = data.key;
+                document.getElementById('anaResults').style.display = 'block';
+                anaDrop.innerText = file.name;
+            } catch (err) {
+                anaDrop.innerText = `Analysis failed: ${err.message}`;
+            }
+        }
+
+        // Нижняя панель: скачивание с YouTube
+        async function handleYouTubeDownload() {
+            const url = document.getElementById('ytUrl').value.trim();
+            const format = document.getElementById('ytFormat').value;
+            if(!url) { alert("Please enter a YouTube URL"); return; }
+
+            const status = document.getElementById('ytStatus');
+            const progressPanel = document.getElementById('ytProgress');
+            const progressBar = document.getElementById('ytProgressBar');
+            const progressLabel = document.getElementById('ytProgressLabel');
+            const progressPercent = document.getElementById('ytProgressPercent');
+            const progressDetails = document.getElementById('ytProgressDetails');
+            const downloadButton = document.getElementById('ytDownloadButton');
+            const links = document.getElementById('ytLinks');
+            const fd = new FormData();
+            fd.append('url', url);
+            fd.append('format', format);
+
+            downloadButton.disabled = true;
+            status.innerText = "Starting download...";
+            links.style.display = 'none';
+            links.replaceChildren();
+            progressPanel.hidden = false;
+            progressBar.value = 0;
+            progressPercent.innerText = '0%';
+            progressLabel.innerText = 'Preparing download';
+            progressDetails.innerText = '';
+
+            try {
+                const res = await fetch('/api/youtube', { method: 'POST', body: fd });
+                const task = await res.json();
+                if (!res.ok) throw new Error(task.detail || 'Could not start download');
+
+                let download;
+                do {
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                    const progressRes = await fetch(`/api/youtube/progress/${task.task_id}`);
+                    const progress = await progressRes.json();
+                    if (!progressRes.ok) throw new Error(progress.detail || 'Could not get download progress');
+
+                    const percent = Math.round(progress.progress || 0);
+                    progressBar.value = percent;
+                    progressBar.textContent = `${percent}%`;
+                    progressPercent.innerText = `${percent}%`;
+                    progressLabel.innerText = progress.status === 'converting'
+                        ? 'Converting file...'
+                        : progress.title || (progress.status === 'queued' ? 'Preparing download' : 'Downloading');
+                    const details = [];
+                    if (progress.speed) details.push(`${(progress.speed / 1024 / 1024).toFixed(1)} MB/s`);
+                    if (progress.eta != null && progress.status === 'downloading') details.push(`about ${progress.eta}s left`);
+                    progressDetails.innerText = details.join(' | ');
+                    download = progress;
+                } while (!['complete', 'error'].includes(download.status));
+
+                if (download.status === 'error') throw new Error(download.error || 'Download failed');
+                status.innerText = "Ready!";
+                progressLabel.innerText = 'Download ready';
+                links.style.display = 'block';
+                const link = document.createElement('a');
+                link.href = new URL(download.download_url, window.location.href).href;
+                link.download = '';
+                link.textContent = `Download ${format.toUpperCase()} file`;
+                links.replaceChildren(link);
+            } catch(err) {
+                status.innerText = `Download failed: ${err.message}`;
+                progressLabel.innerText = 'Download failed';
+            } finally {
+                downloadButton.disabled = false;
+            }
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+python-multipart
+librosa
+demucs
+yt-dlp
+soundfile
+numpy
+audio-separator[cpu]==0.47.0
+audioread
+imageio-ffmpeg
